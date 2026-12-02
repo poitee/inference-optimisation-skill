@@ -68,9 +68,27 @@ CACHE_DIR=/path/to/cache \
 
 ---
 
+## Wave 2 (`2026-12-02`): `gufo 0.38.1` Lossless Extension Hill-Climb + `gfx1151` ASM Wire-Roofline
+
+Following the upstream merge of [PR #1321](https://github.com/gufo-org/gufo/pull/1321) into `gufo 0.38.1` (`512920a`), we ran a second hill-climb on the same Strix Halo box across two fronts:
+
+1. **True LPDDR5X Wire-Roofline (`gfx1151` hand-written AMDGPU ISA, Cold MALL `[8192×8192] × 12 = 432 MiB`, `max_abs_err = 1.907e-06`):**
+   - `bw_read_cu_deep` (CU mode `WGP_MODE=0` + `slc` + 6-deep rolling `vmcnt(5)`): **`236.0 GB/s`** (`92.2%` of theoretical 256 GB/s LPDDR5X-8000 pin BW, vs `214.6 GB/s` WGP copy).
+   - Q4_0 GEMV hill-climb (`v0` `124.9 GB/s` → `v15_repack` `232.3 GB/s` → **`v17b_r1_2048wg` `237.7 GB/s`**, `med 237.4 GB/s`, **`100.7%`** of `bw_read_cu_deep`, **`92.9%`** of 256 GB/s pin BW, `1.90×` over baseline): 32 KiB XOR-swizzled LDS `x` staging, 2 consecutive Q4 blocks/lane + `b32` scales, `slc` weights, 4-wave/128-thread CU-mode WGs, 4-slot/3-ahead prefetch (`vmcnt(9)`, 62 VGPRs), single-stream repacked `1152 B` `[1024 B qs][128 B scales]` groups, and fine-grained `R=1` 2048-WG scheduling (issuing all 4 slots pre-barrier with straight-line drain). Persistent grids (`80/160/320` WGs) were disproved (`215–219 GB/s`).
+2. **100% Lossless `gufo 0.38.1` MoE Extension (`leverC3h_nomat`, `GUFO_SQ4K_DENSE=none`, `0 MiB` extra weight RAM, `0` VGPR spills, `flat_load: 0`):**
+   - Combines pure-LDS `ds_load` + `b128` header 4-wave `Q4_K` single-token `gate+up`, hoisted `load_q8_pair` inside `mul_mat_vec_moe_grouped` (`tokens >= 3`), and in-place `2× uint2` (`global_load_b64`) + constant-stride `Q5_1` `down` (without `asm volatile` materialization barriers).
+   - **Interleaved Qualification vs Pure Stock `gufo 0.38.1` (`strix_q4k`, `GUFO_SQ4K_DENSE=none`):**
+     - **C1 (`bench.py` 6-rep median, `T=0.6`, `enable_thinking=false`):** `37.41` → **`39.32 tok/s`** (**`+5.1%`**); greedy `T=0.0` `code` `54.04` → **`57.80 tok/s`** (**`+7.0%`**), `prose` peak `38.51` → **`39.27 tok/s`** (`58.1 ms/rd`), **3/3 BIT-EXACT SHA-256 parity**.
+     - **C3 concurrent decode:** full-C3 `ms/round` `164.0` → **`140.8–149.5 ms/rd`** (**`−9%` to `−14%`**); up to **`51.76 tok/s`** sampled (`cand15`) and **`60.12` median / `60.76` peak tok/s** across a 3-rep deterministic C3 soak (**9/9 BIT-EXACT** under `batch_width=3`).
+     - **75K long-context (`49,328` prompt tokens):** **`1,450.8 tok/s`** prefill (`34.0s` TTFT, `+8.7%` vs `baseline-038-sq4k`), **`67.18 tok/s`** decode (`+34.9%`), **`3/3` needle retrieval PASS**.
+     - **Memory & health:** `95,483 MiB` GPU (`−149 MiB` vs stock `95,632 MiB`), `694 MiB` RSS, **zero `[ERROR]` lines** in `journalctl`.
+
+---
+
 ## Evidence Bundle
 - [THEORY.md](THEORY.md) — Measured hardware ceilings, exact GGUF byte breakdown, KV/GDN budgets, and per-kernel BW audit.
 - [PLAN.md](PLAN.md) — Full 15-window optimization roadmap and historical matrix.
-- [ledger.jsonl](ledger.jsonl) — Structured JSONL ledger of all 37 benchmarked arms (including stock `v0.24.0`, stock `v0.35.0`, and Windows 1–15).
+- [ledger.jsonl](ledger.jsonl) — Structured JSONL ledger of all 37 Windows 1–15 benchmarked arms (stock `v0.24.0`, stock `v0.35.0`, Windows 1–15).
+- [ledger-v0381-halowire.jsonl](ledger-v0381-halowire.jsonl) — Structured `bench.py` JSONL ledger of all 18 Wave 2 `gufo 0.38.1` runs (baselines, interleaved controls, rejections, and final 75K-qualified `cand17-leverC3h-nomat`).
 - [launch.sh](launch.sh) — Exact launch script used for `v15-ml-w15` and `PURE_STOCK_WEIGHTS=1` (`v15-ll-w15`).
 - Upstream lossless PR merged into `gufo-org/gufo`: [PR #1321](https://github.com/gufo-org/gufo/pull/1321) (`0ec80e5a` — wave32 split `moe_gu`, packed-K16 `Q8_0` WMMA gated to `chunk <= 24`, cached GPU grammar bitmask, `split_k = 4`, and fast `Q4_K` draft head; `C3g 79.1 → 85.9`, `C3s 77.5 → 86.9`, `Pi 40.5 → 49.8`, `omp 31.1 → 35.8`, `6/6` greedy SHA parity).

@@ -11,8 +11,9 @@ Methodology: [`inference-optimisation/references/ceilings.md`] and [`scripts/cei
 ## 1. Measured Hardware & Model Geometry
 
 - **Host / Accelerator:** Strix Halo (`gfx1151`) — AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`), `122 GiB` unified LPDDR5X (`amdgpu.gttsize=126976`, `ttm.pages_limit=32505856`), Kingston `OM8TAP42048K1-A00` PCIe 4.0 NVMe.
-- **Direct HIP Hardware Microbenchmark ([`hwbench-v13.txt`]):**
+- **Direct HIP Hardware Microbenchmark ([`hwbench-v13.txt`]) & `gfx1151` ASM Wire-Roofline (`2026-12-02`):**
   - **Device copy bandwidth (`128 MiB` `hipMemcpyDeviceToDevice` median):** **`214.6 GB/s`** (`1.251 ms`).
+  - **True LPDDR5X deep read ceiling (`bw_read_cu_deep`, CU mode `WGP_MODE=0` + `slc` + 6-deep rolling `vmcnt(5)`):** **`236.0 GB/s`** (`92.2%` of theoretical 256 GB/s LPDDR5X-8000 pin BW). Hand-written Q4_0 cold-MALL GEMV (`v17b_r1_2048wg`, `[8192×8192] × 12 = 432 MiB`) hits **`237.7 GB/s`** (`med 237.4 GB/s`, **`100.7%`** of `bw_read_cu_deep`, **`92.9%`** of 256 GB/s pin BW, `max_abs_err = 1.907e-06`).
   - **FP16 square GEMM (`hipblasGemmEx`, `HIPBLAS_COMPUTE_32F`):** **`33.43 TFLOPS`** at `4096³` (`4.112 ms`), dropping to **`25.38 TFLOPS`** sustained at `8192³` (`43.314 ms`).
 - **Real Host-PID Unified Memory Footprint (`drm-resident-gtt/vram` + `VmRSS`):**
   - Stock `qwen38-gufo` (`0.24.0`): **`92,170 MiB` DRM** (`92,165 GTT` + `4 VRAM`) + `2,704 MiB` RSS = **`94,874 MiB`** startup total.

@@ -30,6 +30,30 @@ Ceilings & Kernel Audit: [THEORY.md] | Structured Ledger: [ledger.jsonl]
 
 ---
 
+## Wave 2 (`2026-12-02`): `gufo 0.38.1` Extension Hill-Climb (`bench.py --reps 6`, `T=0.6`, `enable_thinking=false`)
+
+17 candidates tested on live `gufo 0.38.1` (`512920a`, includes merged `gufo-org/gufo#1321`) using `bench.py --reps 6` + deterministic `T=0.0` greedy parity probes (`3` prompts, `--pause 2.0`):
+
+| Arm | Key Change (One Lever at a Time) | C1 Med / Greedy Mean | C3 Agg (`full-C3 ms/rd`) | 4K / 32K Prefill | Parity & Verdict |
+|---|---|---:|---:|---:|---|
+| `cand3-stock-038-none` | Pure stock `gufo 0.38.1` (`GUFO_SQ4K_DENSE=none`) | `38.42` (mean `42.08`) | `47.84` (`163.4 ms/rd`) | `1,331 / 1,471` | Lossless baseline |
+| `cand5-leverA-cumode` | Blanket `-mcumode` (`WGP_MODE=0`) on 48-kernel MoE TU | `35.02` (`−8.8%`) | `48.25` | `1,372 / 1,483` | **REJECTED:** WGP-shaped kernels lost occupancy/LDS balance |
+| `cand7-leverC1-down-grp` | Single-launch grouped `down` (`build_down_groups`) | `38.38` | `45.67` (`−4.5%`) | `1,357 / 1,512` | **REJECTED:** extra barrier/sync overhead |
+| `cand8-leverC2-q4k-v2` | 4-wave `Q4_K` `gate+up` (`b128` header, LDS `x`, stock `down`) | `40.73` | `48.98` (`153.2 ms/rd`) | `1,197 / 1,449` | **KEPT** (3/3 bit-exact) |
+| `cand9-leverC2b-hybrid` | Hybrid `Q4_K`: unrolled `multi` (`2..8`) + 4w LDS `single` + 4w `multi` (`9..32`) | `38.77` (mean `43.37`; greedy `54.41`) | `48.62` (`158.1 ms/rd`) | `1,062 / 1,484` | **KEPT** (3/3 bit-exact) |
+| `cand10-leverC3-down-v2` | Split 4w LDS expert-grouped `down` (3 launches) | greedy `49.06` (`−9.8%`) | — | — | **REJECTED:** stock sorted `down` already shares L0 in 1 launch/0 barriers |
+| `cand11-leverC2c-q4k-dsload` | Pure `__shared__` `ds_load` (`flat_load: 42→0`) + `b128` in `vec_dot_q4_K_q8_1` | `37.24` (greedy `53.04`) | `48.71` (`162.0 ms/rd`) | `1,239 / 1,459` | **KEPT** (3/3 bit-exact) |
+| `cand12-leverC3b-down-opt` | In-place `Q5_1` `2× b64` + `fast_k640` + `Q8_0` hoist + `tokens=2` + `load_q8_pair` hoist | `35.96` (`78.5 ms/rd` GPU avg) | `51.01` (`143.3 ms/rd`) | `1,348 / 1,499` | **NON-EXACT** (1-ULP tie-break on `code`/`prose`; decomposed next) |
+| `cand12d-leverC3d-q51-only` | Isolate `Q5_1` `2× b64` + `fast_k640` + `materialize_f32` ONLY | `34.61` (greedy `51.67`) | `49.80` (`150.3 ms/rd`) | `1,270 / 1,446` | **KEPT** (3/3 bit-exact; proved `Q5_1` is bit-exact) |
+| `cand13-leverD-dense-q8-cu` | Zero-copy CU-mode 4w LDS dense `Q8_0` on `ssm_out,attn_out` | greedy `47.49` (`−12.7%`) | — | — | **REJECTED:** `format_state != nullptr` disables fused residual+quantize epilogue |
+| `cand14-leverC3d-plus-sq4k-out` | `leverC3d_q51_only` + `GUFO_SQ4K_DENSE=ssm_out,attn_out` (405 MiB) | `37.23` | `45.38` (`−8.9%`) | `1,406 / 1,436` | **REJECTED:** `Q8View` fallback on `n_tokens > 8` without fused epilogue |
+| `cand15-leverC3f-hoist-split` | `leverC3d_q51_only` + `load_q8_pair` hoist in `split && !single_request` (`tokens >= 3`) | `34.46` (greedy `48.53`) | **`51.76`** (`149.0 ms/rd`) | **`1,485 / 1,477`** | **KEPT** (3/3 bit-exact; record C3 & 4K prefill, but C1 `prose` slowed by `materialize_f32`) |
+| `ctrl-final-stock-0381-none` | **Fresh Interleaved Control:** pure stock `gufo 0.38.1` (`GUFO_SQ4K_DENSE=none`) | `37.41` (greedy `53.05`) | `49.42` (`164.0 ms/rd`) | `1,315 / 1,453` | **CONTROL** (`95,632 MiB` GPU, `762 MiB` RSS) |
+| `cand16-leverC3g-lb2` | `leverC3f` with `__launch_bounds__(128, 4) → (128, 2)` | greedy `48.68` (`−8.2%`) | — | — | **REJECTED:** identical `80` VGPRs; isolated `materialize_f32` as C1 culprit |
+| **`cand17-leverC3h-nomat`** | **FINAL LOSSLESS CHAMPION:** `leverC3f` with `materialize_f32` removed from `Q5_1` `down` | **`39.32`** (`+5.1%`; greedy `52.61`, `code 57.80 [+7.0%]`, `prose` peak `39.27`) | `49.07` (`152.3/149.5 ms/rd`); **det C3 soak: `60.12` med / `60.76` peak (`140.8–145.3 ms/rd`)** | `1,214 / 1,425` (**75K: `1,450.8`**) | **QUALIFIED & DEPLOYED:** 3/3 bit-exact C1, 9/9 bit-exact C3, **75K `3/3` needles (`67.18` decode)**, `−149 MiB` GPU RAM, `0` errors |
+
+---
+
 ## Next Step (Window 15 / Production Promotion)
 
 1. **Optional 1-Line Polish (`FAST_Q8_WMMA` gated to `chunk <= 24` + stacked with `FAST_MOE_GU=1`):**
