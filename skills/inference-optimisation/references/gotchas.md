@@ -46,6 +46,15 @@ These were found the hard way. Versions matter; re-check on newer releases.
 - On ROCm, HIP graphs leaked until crash. Disabling them was stable at 115.6 tok/s.
 - A busy host CPU costs GPU decode on laptops: 107 → 75 tok/s.
 
+## Gufo / ROCm (AMD Strix Halo / RDNA 3.5 `gfx1151`)
+
+- **File-level `-mwavefrontsize64` silently breaks wave32 kernels.** Putting wave32 kernels in a `.hip.cpp` compiled with `-mwavefrontsize64` compiled them as `wf=64` with 32 dead lanes (`vgpr=116`) and zero speedup. Moving them to a separate translation unit without `-mwavefrontsize64` recovered +8.2% on `moe_gu` (`max_err = 0`).
+- **Uncached GPU grammar masking can be slower than CPU masking.** Falling back to per-step trie evaluation spiked candidate-prep latency from 0.5 to 10.5 ms/round and regressed constrained agent decode by 19% until backed by a 512-entry bitmask LRU cache.
+- **Over-pruning the draft LM head backfires when fallback hits the full head.** Shrinking a 98K `Q4_K` draft vocab to 49K or 32K dropped small-head hit rate from 48/48 to 19/48, falling back to the 248K `Q8_0` head (`mtp_heads` 9.6 → 22.1 ms) and slowing decode across C1 and C3.
+- **Gate low-LDS WMMA decode kernels by K-chunk width.** Packed-K16 `Q8_0` WMMA sped up short-K projections 1.44–1.58× (`hc_up`, `shexp_down`) but regressed `lm_head` (`K=2560`) by 0.895× (3.2 → 3.6 ms) until gated to `chunk <= 24`.
+- **Measure real copy bandwidth and empirical MoE expert reuse on UMA.** Spec sheet bandwidth (256 GB/s) overstates real `hipMemcpyDeviceToDevice` copy BW on Strix Halo (214.6 GB/s); meanwhile speculative batches reuse experts heavily (`69.8/512` unique vs `116/512` i.i.d.), so an i.i.d. ceiling model understates what C1 can reach.
+- **Track unified-memory footprint via host-PID `drm-resident-gtt/vram` + `VmRSS`** (`/proc/<pid>/fdinfo`); container cgroup memory misses GPU GTT residency.
+
 ## Hardware
 
 - **Intel Xe (Arc), PyTorch XPU:**

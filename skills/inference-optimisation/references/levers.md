@@ -36,7 +36,9 @@ The numbers come from real hill-climbs (see the README's results). Use them as p
     - llama.cpp MTP on hard prompts: 36.7 vs 45.4 without it.
   - **Verify must use decode-style attention.** Sending k-query verifies to the prefill kernel made step time grow 3.5 ms per 1K tokens of context (47 → 104 ms at 16K). Running each verify row as a decode query: SGLang B70 c1 went 75.7 (vLLM) → 82.6 tok/s.
   - **Keep sampling on the GPU.** A CPU sampler added about 3 ms per step: +10% c1 on B390 when moved to the GPU.
+  - **Cache constrained-decoding grammar bitmasks and apply them on the GPU.** Uncached grammar masking spiked candidate prep from 0.5 to 10.5 ms/round on Strix Halo (`gfx1151`, Gufo); a 512-entry LRU of packed bitmasks applied on-GPU took constrained tool-calling (434-case C=2) from 40.5 to 59.9 tok/s (+47.8%) on Pi and 31.1 to 43.1 tok/s (+38.5%) on omp, and cut full-suite wall time from 942 to 603 s (lossless path merged in `gufo-org/gufo#1321`).
 - **[G] Use fewer bytes per weight when bandwidth-bound.** Pick a quant format the hardware decodes natively. On an RTX 3090, AWQ-INT4 beat FP8 because Ampere has no FP8 units.
+  - **Selective lower-bit decode copies of small-batch dense projections (labelled lossy trade):** on Strix Halo (`gfx1151`), keeping `Q4_K` copies (~1.7 GiB, ~3% of parameters) of small-batch dense projections while leaving all 512 routed MoE experts (`Q5_1`/`Q8_0`), `lm_head`, embeddings, and prefill weights untouched pushed `Qwen3.8-Flash-Next` from 71.9 to 77.1 tok/s C1 (93–96% of 4K ceiling) and 88.2 to 100.5 tok/s C3s without losing prefill speed (~1,600 tok/s) or tool-call pass rate (408/434, 0 hard fails). By contrast, quantizing MoE down-projections to `IQ4_NL` lifted decode further (80.2 C1, 103.3 C3s, −6.0 GiB DRM) but cut prefill ~33% (1,636 → 1,102 tok/s) due to dequant cost in compute-bound GEMMs.
 - **[G] Kernel thread counts and split-K tuned for one card are wrong for another.**
   - B70: 4096 → 1024 threads took code c1 from 48.5 to 56.9.
   - B390: 256 threads was a small win over defaults copied from a larger card.
@@ -78,6 +80,9 @@ The numbers come from real hill-climbs (see the README's results). Use them as p
   - A "−4%" kernel once produced wrong outputs that a two-path test missed.
   - A 4-level lossless check: weights bit-identical → each layer vs fp64 → graph vs eager → model KL.
 - Read the ISA. On B70, stride-3 register regions turned into per-element moves; making them planar took the LM head from 4.05 to 1.72 ms.
+- **[S: ROCm / RDNA 3.5]** Check wavefront size and LDS/occupancy in compiled AMDGPU ISA metadata:
+  - Separating split `Q4_K` MoE gate/up kernels into their own translation unit without `-mwavefrontsize64` (true wave32) gave +5.8% at T=12 and +8.2% at T=16 (`max_err = 0`, ~91% of measured copy BW).
+  - Packing full K=16 into `Q8_0` WMMA decode cut LDS from 32 KiB to 3–5 KiB with adaptive 2/4 waves, speeding short-K dense projections 1.44–1.58× (`hc_up`, `shexp_down`) when gated to `chunk <= 24` so wider `lm_head` stays on its 212 GB/s 8-wave kernel.
 - Check memory-model fences on new GPU generations. Split-K partial stores on Xe3 needed L1-uncached stores plus a cache-clean fence. Without them, results were silently wrong at some M.
 - Measured and rejected on Intel Xe (try with care elsewhere):
   - fused single-kernel linear (serialized tail);
